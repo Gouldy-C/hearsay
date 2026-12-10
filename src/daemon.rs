@@ -23,6 +23,9 @@ enum Event {
     ModelInstalled(Result<(), String>),
 }
 
+/// How long a status-line note stays visible.
+const NOTE_DURATION: Duration = Duration::from_secs(20);
+
 #[derive(Clone, Copy, Debug)]
 enum Action {
     Speak,
@@ -42,6 +45,8 @@ struct App {
     tray: Option<Tray>,
     hotkeys: Hotkeys,
     last_status: Option<(Status, Option<String>)>,
+    /// While set, the status line shows a note (e.g. a hotkey conflict) instead of "Ready".
+    note_until: Option<std::time::Instant>,
     quit: bool,
 }
 
@@ -92,7 +97,7 @@ pub fn run() -> Result<()> {
 
     let hotkeys = install_hotkeys(&cfg, tx.clone());
 
-    let mut app = App { cfg, tx: tx.clone(), speech: None, capture, tray, hotkeys, last_status: None, quit: false };
+    let mut app = App { cfg, tx: tx.clone(), speech: None, capture, tray, hotkeys, last_status: None, note_until: None, quit: false };
     app.start_speech_or_download();
 
     tracing::info!("running; {} reads the selection", app.cfg.hotkeys.speak);
@@ -270,7 +275,21 @@ impl App {
         }
     }
 
+    /// Show a message in the status line for a while, instead of the usual "Ready".
+    fn show_note(&mut self, text: String) {
+        tracing::warn!("{text}");
+        self.set_status(&text);
+        self.note_until = Some(std::time::Instant::now() + NOTE_DURATION);
+    }
+
     fn refresh_status(&mut self) {
+        if let Some(until) = self.note_until {
+            if std::time::Instant::now() < until {
+                return; // keep the note visible
+            }
+            self.note_until = None;
+            self.last_status = None; // redraw the normal status
+        }
         let Some(speech) = &self.speech else { return };
         let status = speech.status();
         if self.last_status.as_ref() == Some(&status) {
@@ -470,8 +489,8 @@ impl App {
             }
             MenuAction::Set(setting) => self.apply_setting(setting),
             MenuAction::ResetSettings => {
-                self.cfg = Config::default();
-                self.apply_all();
+                let old = std::mem::take(&mut self.cfg);
+                self.apply_all(&old);
             }
             MenuAction::OpenConfig => platform::open_file(&paths::config_file()),
             MenuAction::OpenLog => platform::open_file(&paths::log_file()),
@@ -485,13 +504,23 @@ impl App {
         }
     }
 
-    /// Re-register hotkeys after a change, and say if any are taken.
-    fn reinstall_hotkeys(&mut self) {
+    /// Re-register hotkeys after a change. Returns the keys that couldn't be
+    /// registered (usually because another app already uses them).
+    fn reinstall_hotkeys(&mut self) -> Vec<String> {
         self.hotkeys = Hotkeys::none(); // unregister the old ones first
         self.hotkeys = install_hotkeys(&self.cfg, self.tx.clone());
-        if !self.hotkeys.failed.is_empty() {
-            self.set_status(&format!("In use by another app: {}", self.hotkeys.failed.join(", ")));
-            self.last_status = None; // show "Ready" again on the next status change
+        self.last_status = None; // the status line mentions the speak hotkey
+        self.hotkeys.failed.clone()
+    }
+
+    /// Reload the voice model (needed for a new CPU thread count). While the
+    /// model is still downloading there's nothing to reload: the download
+    /// finishing starts the engine with the current settings.
+    fn reload_speech(&mut self) {
+        if let Some(sp) = self.speech.take() {
+            sp.stop();
+            self.last_status = None;
+            self.start_speech_or_download();
         }
     }
 
@@ -538,13 +567,10 @@ impl App {
             Setting::Threads(n) => {
                 c.speech.threads = n;
                 // The model has to be reloaded with the new thread count (about a second).
-                if let Some(sp) = self.speech.take() {
-                    sp.stop();
-                }
-                self.last_status = None;
-                self.start_speech_or_download();
+                self.reload_speech();
             }
             Setting::Hotkey(slot, key, second) => {
+                let previous = c.hotkeys.clone();
                 let h = &mut c.hotkeys;
                 match slot {
                     HotkeySlot::Speak => h.speak = key.into(),
@@ -557,8 +583,16 @@ impl App {
                     HotkeySlot::ReadClipboard => h.read_clipboard = key.into(),
                     HotkeySlot::ToggleVoice => h.toggle_voice = key.into(),
                 }
-                self.last_status = None; // the status line mentions the speak hotkey
-                self.reinstall_hotkeys();
+                let failed = self.reinstall_hotkeys();
+                let new_failed: Vec<&String> =
+                    failed.iter().filter(|k| [key, second].iter().any(|n| !n.is_empty() && k.eq_ignore_ascii_case(n))).collect();
+                if !new_failed.is_empty() {
+                    // Keep the hotkey that worked rather than saving one that doesn't.
+                    let taken = new_failed.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
+                    self.cfg.hotkeys = previous;
+                    self.reinstall_hotkeys();
+                    self.show_note(format!("{taken} is used by another app — kept your previous hotkey"));
+                }
             }
             Setting::ToggleAnnounceNothing => c.speech.announce_nothing_selected ^= true,
             Setting::ToggleShortenUrls => c.text.shorten_urls ^= true,
@@ -586,7 +620,10 @@ impl App {
                 if !self.cfg.linux.manage_gnome_shortcuts && platform::is_gnome() {
                     let _ = platform::set_gnome_shortcuts(None);
                 }
-                self.reinstall_hotkeys();
+                let failed = self.reinstall_hotkeys();
+                if !failed.is_empty() {
+                    self.show_note(format!("Used by another app: {}", failed.join(", ")));
+                }
             }
             Setting::ToggleLinuxAccessibility => {
                 c.linux.enable_accessibility ^= true;
@@ -600,8 +637,11 @@ impl App {
         self.refresh_tray();
     }
 
-    /// Apply the whole config (after "Reset all settings").
-    fn apply_all(&mut self) {
+    /// Apply the whole config after "Reset all settings"; `old` is what was in effect.
+    fn apply_all(&mut self, old: &Config) {
+        if self.cfg.speech.threads != old.speech.threads {
+            self.reload_speech();
+        }
         if let Some(sp) = &self.speech {
             let s = &self.cfg.speech;
             sp.set_voice(voices::resolve(&s.voice).sid);
@@ -610,8 +650,14 @@ impl App {
         }
         self.apply_timing();
         self.restart_capture();
-        self.last_status = None;
-        self.reinstall_hotkeys();
+        #[cfg(target_os = "linux")]
+        if self.cfg.linux.enable_accessibility && !old.linux.enable_accessibility {
+            std::thread::spawn(crate::selection::enable_accessibility);
+        }
+        let failed = self.reinstall_hotkeys();
+        if !failed.is_empty() {
+            self.show_note(format!("Used by another app: {}", failed.join(", ")));
+        }
         self.save_config();
         self.refresh_tray();
     }

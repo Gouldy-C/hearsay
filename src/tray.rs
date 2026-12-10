@@ -66,6 +66,20 @@ pub enum MenuAction {
     Quit,
 }
 
+/// Equality for menu choices; speeds and volumes are compared with a small tolerance.
+pub trait Choice: Copy + 'static {
+    fn same(self, other: Self) -> bool;
+}
+impl Choice for f32 {
+    fn same(self, other: Self) -> bool {
+        (self - other).abs() < 0.01
+    }
+}
+macro_rules! exact_choice {
+    ($($t:ty),*) => { $(impl Choice for $t { fn same(self, other: Self) -> bool { self == other } })* };
+}
+exact_choice!(usize, u32, u64, i32, &'static str);
+
 type Pred = Box<dyn Fn(&Config) -> bool>;
 type Label = Box<dyn Fn(&Config) -> String>;
 
@@ -99,7 +113,7 @@ impl Builder {
 
     /// A submenu of mutually exclusive choices. `title` gets the current
     /// choice appended, e.g. "Volume: 80%".
-    fn choice<T: PartialEq + Copy + 'static>(
+    fn choice<T: Choice>(
         &mut self,
         title: &'static str,
         options: &[(T, &str)],
@@ -111,7 +125,7 @@ impl Builder {
         for (value, name) in options {
             let value = *value;
             let cur = current.clone();
-            let c = self.check(name, action(value), move |cfg| cur(cfg) == value);
+            let c = self.check(name, action(value), move |cfg| cur(cfg).same(value));
             sub.append(&c)?;
         }
         let cur = current.clone();
@@ -119,7 +133,7 @@ impl Builder {
             Labeled::Sub(sub.clone()),
             Box::new(move |cfg| {
                 let v = cur(cfg);
-                match names.iter().find(|(o, _)| *o == v) {
+                match names.iter().find(|(o, _)| o.same(v)) {
                     Some((_, n)) => format!("{title}: {n}"),
                     None => format!("{title}: custom"),
                 }
@@ -160,11 +174,15 @@ impl Tray {
         b.label(Labeled::Item(stop.clone()), |c| format!("Stop  ({})", hotkey_label(&c.hotkeys.stop)));
 
         // Featured voices.
-        let female = b.check("", MenuAction::FeaturedFemale, |c| c.speech.voice == c.speech.featured_female);
+        let female = b.check("", MenuAction::FeaturedFemale, |c| {
+            voices::resolve(&c.speech.voice).id == voices::resolve(&c.speech.featured_female).id
+        });
         b.label(Labeled::Check(female.clone()), |c| {
             format!("Female voice: {}", voices::resolve(&c.speech.featured_female).label())
         });
-        let male = b.check("", MenuAction::FeaturedMale, |c| c.speech.voice == c.speech.featured_male);
+        let male = b.check("", MenuAction::FeaturedMale, |c| {
+            voices::resolve(&c.speech.voice).id == voices::resolve(&c.speech.featured_male).id
+        });
         b.label(Labeled::Check(male.clone()), |c| format!("Male voice: {}", voices::resolve(&c.speech.featured_male).label()));
 
         let more = Submenu::new("More voices", true);
@@ -177,7 +195,7 @@ impl Tray {
             let group = Submenu::new(heading, true);
             for v in voices::VOICES.iter().filter(|v| v.accent == accent && v.gender == gender) {
                 let id = v.id;
-                group.append(&b.check(v.name, MenuAction::Voice(id), move |c| c.speech.voice == id))?;
+                group.append(&b.check(v.name, MenuAction::Voice(id), move |c| voices::resolve(&c.speech.voice).id == id))?;
             }
             more.append(&group)?;
         }
@@ -313,15 +331,20 @@ impl Tray {
         ];
         for (slot, title, presets) in slots {
             let get = move |c: &Config| -> &'static str {
-                let current = match slot {
-                    HotkeySlot::Speak => &c.hotkeys.speak,
-                    HotkeySlot::Stop => &c.hotkeys.stop,
-                    HotkeySlot::Pause => &c.hotkeys.pause,
-                    HotkeySlot::Speed => &c.hotkeys.faster,
-                    HotkeySlot::ReadClipboard => &c.hotkeys.read_clipboard,
-                    HotkeySlot::ToggleVoice => &c.hotkeys.toggle_voice,
+                let h = &c.hotkeys;
+                let (current, second) = match slot {
+                    HotkeySlot::Speak => (&h.speak, None),
+                    HotkeySlot::Stop => (&h.stop, None),
+                    HotkeySlot::Pause => (&h.pause, None),
+                    // Faster and slower are set as a pair; both must match the preset.
+                    HotkeySlot::Speed => (&h.faster, Some(&h.slower)),
+                    HotkeySlot::ReadClipboard => (&h.read_clipboard, None),
+                    HotkeySlot::ToggleVoice => (&h.toggle_voice, None),
                 };
-                presets.iter().find(|(k, _, _)| k.eq_ignore_ascii_case(current)).map_or("custom", |(k, _, _)| *k)
+                presets
+                    .iter()
+                    .find(|(k, s, _)| k.eq_ignore_ascii_case(current) && second.is_none_or(|s2| s.eq_ignore_ascii_case(s2)))
+                    .map_or("custom", |(k, _, _)| *k)
             };
             let options: Vec<(&'static str, &str)> = presets.iter().map(|(k, _, label)| (*k, *label)).collect();
             let sub = b.choice(

@@ -129,20 +129,66 @@ fn read_dword(subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
     (err == ERROR_SUCCESS).then_some(data)
 }
 
+/// uxtheme's menu-theme functions, looked up once. They're undocumented (but
+/// widely used) and only have these signatures on Windows 10 1903 (build
+/// 18362) and later; on older builds the ordinals mean other things, so we
+/// don't touch them there.
+struct MenuThemeApi {
+    set_preferred_app_mode: unsafe extern "system" fn(i32) -> i32,
+    flush_menu_themes: unsafe extern "system" fn(),
+}
+
+fn menu_theme_api() -> Option<&'static MenuThemeApi> {
+    use std::sync::OnceLock;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    use windows::core::PCSTR;
+    static API: OnceLock<Option<MenuThemeApi>> = OnceLock::new();
+    API.get_or_init(|| unsafe {
+        let mut buf = [0u16; 32];
+        let mut size = (buf.len() * 2) as u32;
+        let err = RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+            w!("CurrentBuildNumber"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr() as *mut _),
+            Some(&mut size),
+        );
+        let build: u32 = if err == ERROR_SUCCESS {
+            String::from_utf16_lossy(&buf[..(size as usize / 2).saturating_sub(1)]).trim().parse().unwrap_or(0)
+        } else {
+            0
+        };
+        if build < 18362 {
+            tracing::info!("Windows build {build}: themed tray menus need 18362 or newer");
+            return None;
+        }
+        // Kept loaded for the life of the process.
+        let uxtheme = LoadLibraryW(w!("uxtheme.dll")).ok()?;
+        let set = GetProcAddress(uxtheme, PCSTR(135 as *const u8))?;
+        let flush = GetProcAddress(uxtheme, PCSTR(136 as *const u8))?;
+        Some(MenuThemeApi {
+            set_preferred_app_mode: std::mem::transmute::<_, unsafe extern "system" fn(i32) -> i32>(set),
+            flush_menu_themes: std::mem::transmute::<_, unsafe extern "system" fn()>(flush),
+        })
+    })
+    .as_ref()
+}
+
 /// Make the tray menu follow Windows' light/dark theme.
 ///
 /// Win32 pop-up menus are drawn light unless the app opts in to dark mode via
-/// uxtheme's (undocumented but widely used) `SetPreferredAppMode` (ordinal 135)
-/// and `FlushMenuThemes` (ordinal 136). We follow the *taskbar* theme
-/// ("Choose your Windows mode"), since that's where the tray menu appears.
-/// Cheap to call repeatedly: it only acts when the theme changes.
+/// uxtheme's `SetPreferredAppMode` (ordinal 135) and `FlushMenuThemes`
+/// (ordinal 136). We follow the *taskbar* theme ("Choose your Windows mode"),
+/// since that's where the tray menu appears. Cheap to call repeatedly: it only
+/// acts when the theme changes.
 pub fn sync_menu_theme() {
     use std::sync::atomic::{AtomicI32, Ordering};
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-    use windows::core::PCSTR;
     const FORCE_DARK: i32 = 2;
     const FORCE_LIGHT: i32 = 3;
-    static CURRENT: AtomicI32 = AtomicI32::new(-1);
+    static APPLIED: AtomicI32 = AtomicI32::new(-1);
 
     let light = read_dword(
         w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
@@ -150,20 +196,16 @@ pub fn sync_menu_theme() {
     )
     .unwrap_or(1);
     let mode = if light == 0 { FORCE_DARK } else { FORCE_LIGHT };
-    if CURRENT.swap(mode, Ordering::SeqCst) == mode {
+    if APPLIED.load(Ordering::SeqCst) == mode {
         return;
     }
+    let Some(api) = menu_theme_api() else { return };
     unsafe {
-        let Ok(uxtheme) = LoadLibraryW(w!("uxtheme.dll")) else { return };
-        if let Some(set_preferred_app_mode) = GetProcAddress(uxtheme, PCSTR(135 as *const u8)) {
-            let f: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set_preferred_app_mode);
-            f(mode);
-        }
-        if let Some(flush_menu_themes) = GetProcAddress(uxtheme, PCSTR(136 as *const u8)) {
-            let f: unsafe extern "system" fn() = std::mem::transmute(flush_menu_themes);
-            f();
-        }
+        (api.set_preferred_app_mode)(mode);
+        (api.flush_menu_themes)();
     }
+    // Only recorded once applied, so a failed attempt is retried next time.
+    APPLIED.store(mode, Ordering::SeqCst);
     tracing::info!("tray menu theme: {}", if mode == FORCE_DARK { "dark" } else { "light" });
 }
 
