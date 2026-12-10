@@ -58,10 +58,24 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # Version-free names keep the README's ".../releases/latest/download/<file>" links working.
+      - name: Rename downloads
+        run: |
+          cd dist
+          mv hearsay-*-windows-x64.zip hearsay-windows-x64.zip
+          mv hearsay-*-linux-x64.tar.gz hearsay-linux-x64.tar.gz
+          mv hearsay_*_amd64.deb hearsay-linux-amd64.deb
+          rm -f *.sha256
+          sha256sum hearsay-windows-x64.zip hearsay-linux-x64.tar.gz hearsay-linux-amd64.deb > SHA256SUMS.txt
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --title "Hearsay $GITHUB_REF_NAME" \
-            --notes-file packaging/release-notes.md
+          files="dist/hearsay-windows-x64.zip dist/hearsay-linux-x64.tar.gz dist/hearsay-linux-amd64.deb dist/SHA256SUMS.txt"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" $files --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" $files \
+              --title "Hearsay $GITHUB_REF_NAME" \
+              --notes-file packaging/release-notes.md
+          fi

@@ -1,13 +1,33 @@
-Highlight text in any app, press **Ctrl+Alt+S**, and hear it read aloud by a natural-sounding voice that runs entirely on your computer.
+**Highlight text in any app, press Ctrl+Alt+S, and hear it read aloud** by a natural-sounding neural voice (Kokoro) that runs entirely on your computer. It's free, works offline, and offers 28 English voices, female and male.
 
-## Download
+## ⬇️ Download
 
-| System | File | How to run |
-|--------|------|------------|
-| **Windows 10/11** (64-bit) | `hearsay-*-windows-x64.zip` | Unzip, then double-click **Install Hearsay.cmd** |
-| **Ubuntu 24.04+ / Debian-based Linux** | `hearsay_*_amd64.deb` | `sudo apt install ./hearsay_*_amd64.deb`, then run `hearsay install` |
-| **Other Linux** (x86-64) | `hearsay-*-linux-x64.tar.gz` | `tar xzf hearsay-*-linux-x64.tar.gz && ./hearsay-*/install.sh` |
+| System | Download | How to run |
+|--------|----------|------------|
+| **Windows 10 / 11** (64-bit) | **[hearsay-windows-x64.zip](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-windows-x64.zip)** | Unzip it, then double-click **`Install Hearsay.cmd`** |
+| **Ubuntu / Debian** (24.04+, 64-bit) | **[hearsay-linux-amd64.deb](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-linux-amd64.deb)** | `sudo apt install ./hearsay-linux-amd64.deb && hearsay install` |
+| **Other Linux** (x86-64) | **[hearsay-linux-x64.tar.gz](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-linux-x64.tar.gz)** | `tar xzf hearsay-linux-x64.tar.gz && ./hearsay-*/install.sh` |
 
-The first run downloads the voice model (about 350 MB, once). After that, Hearsay works fully offline.
+The installer:
 
-Each download has a `.sha256` file you can use to check it. See the README for hotkeys, voices and settings.
+- puts Hearsay in your Start Menu or app menu;
+- downloads the voice (about 350 MB, one time only);
+- starts Hearsay at login, and starts it right away.
+
+Then highlight any text and press **Ctrl+Alt+S**. To choose a voice, use the speaker icon in the system tray.
+
+> **Windows "protected your PC" warning?** The builds aren't code-signed yet. Click *More info → Run anyway*.
+
+To check your download, compare it with the checksums in [`SHA256SUMS.txt`](https://github.com/Gouldy-C/hearsay/releases/latest/download/SHA256SUMS.txt).
+
+## Hotkeys
+
+| Keys | Action |
+|------|--------|
+| **Ctrl+Alt+S** | Read the highlighted text |
+| Ctrl+Alt+X | Stop |
+| Ctrl+Alt+P | Pause / resume |
+| Ctrl+Alt+= / Ctrl+Alt+- | Faster / slower |
+| Ctrl+Alt+C | Read the clipboard |
+
+See the [README](https://github.com/Gouldy-C/hearsay#readme) for settings, troubleshooting, and building from source.

@@ -9,6 +9,16 @@ Hearsay is a free, offline "select-to-speak" reader for **Windows** and **Linux*
 - 🌐 **Works in any app:** browsers, Word and LibreOffice, PDFs, editors, terminals, chat apps.
 - 🔒 **Private:** fully offline after a one-time voice download. Password fields are never read.
 
+## Download
+
+| System | Download |
+|--------|----------|
+| **Windows 10 / 11** (64-bit) | **[hearsay-windows-x64.zip](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-windows-x64.zip)** |
+| **Ubuntu / Debian** (24.04+, 64-bit) | **[hearsay-linux-amd64.deb](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-linux-amd64.deb)** |
+| **Other Linux** (x86-64) | **[hearsay-linux-x64.tar.gz](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-linux-x64.tar.gz)** |
+
+These links always point to the newest version. For older versions and checksums (`SHA256SUMS.txt`), see [all releases](https://github.com/Gouldy-C/hearsay/releases). Installation takes about a minute; see [Install](#install).
+
 ---
 
 ## Contents
@@ -25,11 +35,11 @@ Hearsay is a free, offline "select-to-speak" reader for **Windows** and **Linux*
 
 ## Install
 
-Download the file for your system from the **[latest release](../../releases/latest)**.
+Download the file for your system from the [Download](#download) section above, or from the **[latest release](https://github.com/Gouldy-C/hearsay/releases/latest)**.
 
 ### Windows 10 / 11
 
-1. Download `hearsay-<version>-windows-x64.zip` and unzip it anywhere, such as your Downloads folder.
+1. Download **[hearsay-windows-x64.zip](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-windows-x64.zip)** and unzip it anywhere, such as your Downloads folder.
 2. Double-click **`Install Hearsay.cmd`**.
 
 The installer:
@@ -49,8 +59,10 @@ To uninstall, double-click `Uninstall Hearsay.cmd` or run `hearsay uninstall`. A
 
 ### Ubuntu / Debian (24.04 or newer)
 
+Download **[hearsay-linux-amd64.deb](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-linux-amd64.deb)**, then:
+
 ```sh
-sudo apt install ./hearsay_<version>-1_amd64.deb
+sudo apt install ./hearsay-linux-amd64.deb
 hearsay install
 ```
 
@@ -58,9 +70,11 @@ hearsay install
 
 ### Other Linux (x86-64)
 
+Download **[hearsay-linux-x64.tar.gz](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-linux-x64.tar.gz)**, then:
+
 ```sh
-tar xzf hearsay-<version>-linux-x64.tar.gz
-./hearsay-<version>-linux-x64/install.sh
+tar xzf hearsay-linux-x64.tar.gz
+./hearsay-*-linux-x64/install.sh
 ```
 
 This installs to `~/.local/bin`, adds an app-menu entry, and does the same setup as above. To remove it, run `hearsay uninstall [--purge]`.
