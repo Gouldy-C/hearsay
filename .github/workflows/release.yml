@@ -9,23 +9,76 @@ on:
 
 permissions:
   contents: write
+  id-token: write # for Azure sign-in (OIDC) when code signing is configured
+
+# Code signing (Azure Artifact Signing) runs only when these repository
+# *variables* are set (Settings → Secrets and variables → Actions → Variables):
+#   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID,
+#   SIGNING_ENDPOINT, SIGNING_ACCOUNT, SIGNING_PROFILE
+# See docs/SIGNING.md. Without them the release is built unsigned.
 
 jobs:
   windows:
-    runs-on: windows-latest
+    runs-on: windows-2025
+    # Azure trusts this environment (federated credential subject
+    # repo:Gouldy-C/hearsay:environment:release). See docs/SIGNING.md.
+    environment: release
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build
+      - name: Install Inno Setup
         shell: pwsh
-        run: ./scripts/dist-windows.ps1
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: Build and test
+        shell: pwsh
+        run: |
+          cargo build --release --locked
+          cargo test --release --locked
+
+      - name: Azure sign-in
+        if: vars.SIGNING_ACCOUNT != ''
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign programs
+        if: vars.SIGNING_ACCOUNT != ''
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\target\release
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Package installer and portable zip
+        shell: pwsh
+        run: ./scripts/dist-windows.ps1 -SkipBuild
+      - name: Sign installer
+        if: vars.SIGNING_ACCOUNT != ''
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\dist
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows
           path: |
+            dist/*.exe
             dist/*.zip
-            dist/*.sha256
 
   linux:
     # Built on the oldest supported Ubuntu so the binaries run on newer ones.
@@ -62,16 +115,17 @@ jobs:
       - name: Rename downloads
         run: |
           cd dist
-          mv hearsay-*-windows-x64.zip hearsay-windows-x64.zip
+          mv hearsay-*-windows-x64-setup.exe hearsay-windows-x64-setup.exe
+          mv hearsay-*-windows-x64.zip hearsay-windows-x64-portable.zip
           mv hearsay-*-linux-x64.tar.gz hearsay-linux-x64.tar.gz
           mv hearsay_*_amd64.deb hearsay-linux-amd64.deb
           rm -f *.sha256
-          sha256sum hearsay-windows-x64.zip hearsay-linux-x64.tar.gz hearsay-linux-amd64.deb > SHA256SUMS.txt
+          sha256sum hearsay-windows-x64-setup.exe hearsay-windows-x64-portable.zip hearsay-linux-x64.tar.gz hearsay-linux-amd64.deb > SHA256SUMS.txt
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          files="dist/hearsay-windows-x64.zip dist/hearsay-linux-x64.tar.gz dist/hearsay-linux-amd64.deb dist/SHA256SUMS.txt"
+          files="dist/hearsay-windows-x64-setup.exe dist/hearsay-windows-x64-portable.zip dist/hearsay-linux-x64.tar.gz dist/hearsay-linux-amd64.deb dist/SHA256SUMS.txt"
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" $files --clobber
           else

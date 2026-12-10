@@ -4,7 +4,7 @@
 
 | System | Download | How to run |
 |--------|----------|------------|
-| **Windows 10 / 11** (64-bit) | **[hearsay-windows-x64.zip](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-windows-x64.zip)** | Unzip it, then double-click **`Install Hearsay.cmd`** |
+| **Windows 10 / 11** (64-bit) | **[hearsay-windows-x64-setup.exe](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-windows-x64-setup.exe)** | Run the installer. No admin rights needed. ([Portable zip](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-windows-x64-portable.zip): unzip and run `hearsayw.exe`.) |
 | **Ubuntu / Debian** (24.04+, 64-bit) | **[hearsay-linux-amd64.deb](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-linux-amd64.deb)** | `sudo apt install ./hearsay-linux-amd64.deb && hearsay install` |
 | **Other Linux** (x86-64) | **[hearsay-linux-x64.tar.gz](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-linux-x64.tar.gz)** | `tar xzf hearsay-linux-x64.tar.gz && ./hearsay-*/install.sh` |
 
@@ -16,7 +16,7 @@ The installer:
 
 Then highlight any text and press **Ctrl+Alt+S**. To choose a voice, use the speaker icon in the system tray.
 
-> **Windows "protected your PC" warning?** The builds aren't code-signed yet. Click *More info → Run anyway*.
+> **Windows "protected your PC" warning?** The builds aren't code-signed yet. Click *More info → Run anyway*. Signing is in progress; see [docs/SIGNING.md](https://github.com/Gouldy-C/hearsay/blob/main/docs/SIGNING.md).
 
 To check your download, compare it with the checksums in [`SHA256SUMS.txt`](https://github.com/Gouldy-C/hearsay/releases/latest/download/SHA256SUMS.txt).
 

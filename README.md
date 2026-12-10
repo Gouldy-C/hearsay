@@ -13,7 +13,7 @@ Hearsay is a free, offline "select-to-speak" reader for **Windows** and **Linux*
 
 | System | Download |
 |--------|----------|
-| **Windows 10 / 11** (64-bit) | **[hearsay-windows-x64.zip](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-windows-x64.zip)** |
+| **Windows 10 / 11** (64-bit) | **[hearsay-windows-x64-setup.exe](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-windows-x64-setup.exe)** (installer) or [portable zip](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-windows-x64-portable.zip) |
 | **Ubuntu / Debian** (24.04+, 64-bit) | **[hearsay-linux-amd64.deb](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-linux-amd64.deb)** |
 | **Other Linux** (x86-64) | **[hearsay-linux-x64.tar.gz](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-linux-x64.tar.gz)** |
 
@@ -39,23 +39,23 @@ Download the file for your system from the [Download](#download) section above, 
 
 ### Windows 10 / 11
 
-1. Download **[hearsay-windows-x64.zip](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-windows-x64.zip)** and unzip it anywhere, such as your Downloads folder.
-2. Double-click **`Install Hearsay.cmd`**.
+1. Download **[hearsay-windows-x64-setup.exe](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-windows-x64-setup.exe)** and run it.
+2. Click through the short setup wizard. No administrator rights are needed, because Hearsay installs just for you.
 
-The installer:
+Setup:
 
-- copies Hearsay to `%LOCALAPPDATA%\Programs\Hearsay` (no admin rights needed);
-- adds it to the Start Menu and to your PATH;
-- downloads the voice (about 350 MB, once);
-- sets it to start when you log in, and starts it.
+- installs Hearsay to `%LOCALAPPDATA%\Programs\Hearsay`;
+- adds it to the Start Menu;
+- optionally starts it when you sign in (on by default);
+- starts it.
 
-A speaker icon appears in the system tray. That's it: highlight text anywhere and press **Ctrl+Alt+S**.
+On first start, Hearsay downloads its voice (about 350 MB, once). Hover over the speaker icon in the system tray to see the progress. Then highlight text anywhere and press **Ctrl+Alt+S**.
 
-> **No-install option:** just double-click `hearsayw.exe` in the unzipped folder. It runs from there until you quit it from the tray.
+To uninstall: **Settings → Apps → Installed apps → Hearsay → Uninstall**. It asks whether to also delete your settings and the downloaded voice.
+
+> **Portable option:** **[hearsay-windows-x64-portable.zip](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-windows-x64-portable.zip)** needs no installation. Unzip it and double-click `hearsayw.exe`; it runs from that folder until you quit it from the tray.
 >
-> **"Windows protected your PC"?** The builds aren't code-signed yet. Click *More info → Run anyway*.
-
-To uninstall, double-click `Uninstall Hearsay.cmd` or run `hearsay uninstall`. Add `--purge` to also delete your settings and the voice model.
+> **"Windows protected your PC"?** Releases aren't code-signed yet (see [docs/SIGNING.md](docs/SIGNING.md)). Click *More info → Run anyway*.
 
 ### Ubuntu / Debian (24.04 or newer)
 
@@ -194,11 +194,16 @@ cargo test --release
 .\target\release\hearsay.exe say "It works!"
 ```
 
-Build the downloadable zip (`dist\hearsay-<version>-windows-x64.zip`):
+Build the downloads: the installer `dist\hearsay-<version>-windows-x64-setup.exe` and the portable `dist\hearsay-<version>-windows-x64.zip`. This also needs [Inno Setup 6](https://jrsoftware.org/isdl.php), the free installer builder; its per-user install is fine.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\dist-windows.ps1
 ```
+
+- The installer is defined in `packaging\windows\hearsay.iss`.
+- The app icon is `packaging\windows\hearsay.ico`; regenerate it with `cargo run --example make_icon`.
+- The icon and version info are embedded into the `.exe` files by `build.rs`.
+- To code-sign the programs and installer, see [docs/SIGNING.md](docs/SIGNING.md).
 
 ### Linux (Ubuntu / Debian / WSL)
 
