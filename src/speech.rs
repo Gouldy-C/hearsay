@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow};
 use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, buffer::SamplesBuffer};
 use sherpa_onnx::{GenerationConfig, OfflineTts, OfflineTtsConfig, OfflineTtsKokoroModelConfig, OfflineTtsModelConfig};
 use std::num::NonZero;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -207,9 +207,10 @@ struct Shared {
     speech_end_ms: AtomicU64,
     /// Set once the device is freshly (re)opened; its first wake takes longer.
     fresh: AtomicBool,
-    lead_in_ms: u32,
-    bluetooth_lead_in_ms: u32,
-    keep_awake_ms: u64,
+    lead_in_ms: AtomicU32,
+    bluetooth_lead_in_ms: AtomicU32,
+    keep_awake_ms: AtomicU64,
+    first_chunk_words: AtomicUsize,
 }
 
 impl Shared {
@@ -219,14 +220,17 @@ impl Shared {
     fn player(&self) -> Option<Arc<Player>> {
         self.output.lock().unwrap().as_ref().map(|o| o.player.clone())
     }
+    fn keep_awake(&self) -> u64 {
+        self.keep_awake_ms.load(Ordering::SeqCst)
+    }
     fn now_ms(&self) -> u64 {
         ms_since(self.epoch)
     }
     /// Total wake-up time this output needs after being asleep.
     fn wake_time_ms(&self) -> u64 {
         let bluetooth = self.output.lock().unwrap().as_ref().is_some_and(|o| o.bluetooth);
-        (self.lead_in_ms
-            + if bluetooth { self.bluetooth_lead_in_ms } else { 0 }
+        (self.lead_in_ms.load(Ordering::SeqCst)
+            + if bluetooth { self.bluetooth_lead_in_ms.load(Ordering::SeqCst) } else { 0 }
             + if self.fresh.load(Ordering::SeqCst) { FRESH_DEVICE_LEAD_IN_MS } else { 0 }) as u64
     }
     /// Start (or extend) the keep-awake noise. Returns the ms of wake-up time
@@ -287,9 +291,10 @@ impl Speech {
             woke_at_ms: AtomicU64::new(0),
             speech_end_ms: AtomicU64::new(0),
             fresh: AtomicBool::new(true),
-            lead_in_ms: opts.lead_in_ms,
-            bluetooth_lead_in_ms: opts.bluetooth_lead_in_ms,
-            keep_awake_ms: opts.keep_awake_secs as u64 * 1000,
+            lead_in_ms: AtomicU32::new(opts.lead_in_ms),
+            bluetooth_lead_in_ms: AtomicU32::new(opts.bluetooth_lead_in_ms),
+            keep_awake_ms: AtomicU64::new(opts.keep_awake_secs as u64 * 1000),
+            first_chunk_words: AtomicUsize::new(opts.first_chunk_words),
         });
         let (tx, rx) = channel();
         let worker_shared = shared.clone();
@@ -309,7 +314,7 @@ impl Speech {
     /// and synthesized.
     pub fn wake(&self) {
         self.stop();
-        self.shared.ensure_awake(self.shared.keep_awake_ms);
+        self.shared.ensure_awake(self.shared.keep_awake());
     }
 
     /// Speak `text`, interrupting anything currently being read.
@@ -339,7 +344,7 @@ impl Speech {
         if self.shared.paused.load(Ordering::SeqCst) {
             self.shared.paused.store(false, Ordering::SeqCst);
             // Paused for a while? Wake the output before resuming.
-            let wait = self.shared.ensure_awake(self.shared.keep_awake_ms);
+            let wait = self.shared.ensure_awake(self.shared.keep_awake());
             std::thread::sleep(Duration::from_millis(wait));
             p.play();
             false
@@ -354,6 +359,20 @@ impl Speech {
 
     pub fn is_speaking(&self) -> bool {
         self.shared.working.load(Ordering::SeqCst) || self.shared.player().is_some_and(|p| !p.empty())
+    }
+
+    /// Responsiveness and audio wake-up settings; take effect from the next reading.
+    pub fn set_timing(&self, first_chunk_words: usize, lead_in_ms: u32, bluetooth_lead_in_ms: u32, keep_awake_secs: u32) {
+        let s = &self.shared;
+        s.first_chunk_words.store(first_chunk_words.max(3), Ordering::SeqCst);
+        s.lead_in_ms.store(lead_in_ms, Ordering::SeqCst);
+        s.bluetooth_lead_in_ms.store(bluetooth_lead_in_ms, Ordering::SeqCst);
+        s.keep_awake_ms.store(keep_awake_secs as u64 * 1000, Ordering::SeqCst);
+        if keep_awake_secs == 0 {
+            // Stop the keep-awake noise now rather than after the old grace period.
+            let end = s.speech_end_ms.load(Ordering::SeqCst);
+            s.awake_until_ms.store(end, Ordering::SeqCst);
+        }
     }
 
     /// Takes effect from the next sentence.
@@ -453,7 +472,7 @@ fn worker(files: ModelFiles, opts: SpeechOptions, shared: Arc<Shared>, rx: Recei
         }
         let Some(player) = shared.player() else { continue };
         shared.working.store(true, Ordering::SeqCst);
-        speak_job(&engine, &shared, &player, generation, &text, sid, opts.first_chunk_words);
+        speak_job(&engine, &shared, &player, generation, &text, sid, shared.first_chunk_words.load(Ordering::SeqCst));
         shared.working.store(false, Ordering::SeqCst);
     }
 }
@@ -469,7 +488,7 @@ fn speak_job(
 ) {
     let started = Instant::now();
     // Starts waking the output now if `wake()` wasn't called (CLI, previews).
-    shared.ensure_awake(shared.keep_awake_ms);
+    shared.ensure_awake(shared.keep_awake());
     let chunks = text::chunks(text, first_chunk_words);
     let channels = NonZero::new(1u16).unwrap();
     let rate = NonZero::new(engine.sample_rate).unwrap();
@@ -496,7 +515,7 @@ fn speak_job(
         let mut pad_ms = 0;
         if i == 0 {
             // Only wait for whatever wake-up time hasn't already elapsed.
-            pad_ms = shared.ensure_awake(shared.keep_awake_ms);
+            pad_ms = shared.ensure_awake(shared.keep_awake());
             let pad = (engine.sample_rate as u64 * pad_ms / 1000) as usize;
             let fade = (engine.sample_rate * FADE_IN_MS / 1000) as usize;
             for (j, s) in samples.iter_mut().take(fade).enumerate() {
@@ -510,7 +529,7 @@ fn speak_job(
         let now = shared.now_ms();
         let end = shared.speech_end_ms.load(Ordering::SeqCst).max(now) + dur_ms;
         shared.speech_end_ms.store(end, Ordering::SeqCst);
-        shared.awake_until_ms.fetch_max(end + shared.keep_awake_ms, Ordering::SeqCst);
+        shared.awake_until_ms.fetch_max(end + shared.keep_awake(), Ordering::SeqCst);
 
         player.append(SamplesBuffer::new(channels, rate, samples));
         if i == 0 {

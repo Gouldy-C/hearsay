@@ -1,6 +1,6 @@
 [package]
 name = "hearsay"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "Select-to-speak: highlight text in any app, press Ctrl+Alt+S, and hear it in a natural local neural voice."
 # The default `espeak` feature links espeak-ng (GPL-3.0) for pronouncing unknown words.
@@ -45,6 +45,7 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_System_Com",
     "Win32_System_Console",
+    "Win32_System_LibraryLoader",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_System_Ole",

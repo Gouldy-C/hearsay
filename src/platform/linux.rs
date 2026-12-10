@@ -166,6 +166,8 @@ pub fn to_gnome_accel(hotkey: &str) -> Option<String> {
         "=" | "equal" => "equal",
         "-" | "minus" => "minus",
         "space" => "space",
+        "up" | "arrowup" => "Up",
+        "down" | "arrowdown" => "Down",
         other if other.len() > 1 && other.starts_with('f') => return Some(format!("{out}{}", other.to_uppercase())),
         other => other,
     });
@@ -224,6 +226,8 @@ mod tests {
         assert_eq!(to_gnome_accel("Ctrl+Alt+S").as_deref(), Some("<Control><Alt>s"));
         assert_eq!(to_gnome_accel("Ctrl+Alt+Equal").as_deref(), Some("<Control><Alt>equal"));
         assert_eq!(to_gnome_accel("Super+Shift+F5").as_deref(), Some("<Super><Shift>F5"));
+        assert_eq!(to_gnome_accel("Ctrl+Alt+Up").as_deref(), Some("<Control><Alt>Up"));
+        assert_eq!(to_gnome_accel("Ctrl+Shift+Space").as_deref(), Some("<Control><Shift>space"));
         assert_eq!(to_gnome_accel(""), None);
     }
 

@@ -106,7 +106,17 @@ Click the speaker icon in the system tray for:
 - **Female voice / Male voice:** your two favorite voices, one click each. Picking a voice plays a short preview.
 - **More voices:** all 28 voices, grouped by accent and gender. The one you pick becomes the featured voice for its gender.
 - **Speed:** from 0.75× to 2×.
-- **Start at login**, **Settings file…**, **Log file…**, **Quit**.
+- **Settings ▸:** every option, applied immediately:
+  - **Volume** and **Start speaking** (how quickly speech begins).
+  - **Headphones & audio wake-up:** wake-up time, extra time for Bluetooth, and how long to keep headphones awake.
+  - **Hotkeys:** ready-made choices for each action, or *Other keys…* to type your own in the settings file.
+  - **Reading:** say "No text selected", read links as "link to site", skip Markdown symbols, longest selection.
+  - **Getting the selected text:** accessibility, copy fallback, copy wait. On Linux, also the middle-click selection.
+  - **CPU threads for the voice.** On Linux, also GNOME shortcuts and desktop accessibility support.
+  - **Start at login**, **Open settings file…**, **Open log file…**, **Reset all settings to defaults**.
+- **Quit Hearsay.**
+
+The menu follows Windows' light or dark theme.
 
 ### Command line
 
