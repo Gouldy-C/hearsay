@@ -45,11 +45,6 @@ SolidCompression=yes
 ChangesEnvironment=yes
 ; We stop the running copy ourselves (it has no window for Restart Manager to close).
 CloseApplications=no
-#ifdef Sign
-; Enabled by scripts\dist-windows.ps1 when a signing command is configured.
-SignTool=hearsaysign
-SignedUninstaller=yes
-#endif
 
 [Messages]
 FinishedHeadingLabel=Hearsay is installed

@@ -36,7 +36,7 @@ The result is passed to sherpa-onnx as phoneme codepoints. Because espeak-ng is 
 **Still to do:**
 - Test on an Ubuntu desktop and fill in §10.
 - Choose the final female and male voices by ear (`hearsay samples`).
-- Windows installer and signing.
+- Windows installer.
 - The Phase 0 comparison against Kitten TTS and Supertonic.
 - Simulated copy on Linux.
 
@@ -121,7 +121,7 @@ On a **24.04 Xorg session**, the order changes to PRIMARY → AT-SPI → XTest `
 | 2 | **Win32 edit controls** | `EM_GETSEL` + `WM_GETTEXT` on standard `EDIT`/`RichEdit` controls. | Covers legacy apps. |
 | 3 | **Simulated copy** | Save **every** clipboard format → record `GetClipboardSequenceNumber()` → wait until the hotkey's modifier keys are released → `SendInput` Ctrl+C → poll until the sequence number changes (~300 ms timeout) → read `CF_UNICODETEXT` → restore the clipboard. | Works almost everywhere. The text briefly appears in Win+V history. |
 
-Windows notes: skip `UIA_IsPasswordPropertyId` elements. Elevated (admin) windows block both UIA and `SendInput` unless we're elevated or a signed `uiAccess` build; show a notice instead.
+Windows notes: skip `UIA_IsPasswordPropertyId` elements. Elevated (admin) windows block both UIA and `SendInput` unless Hearsay itself runs elevated; show a notice instead.
 
 ### 3.3 Shared rules
 - **Wait for modifier release** before any simulated keystroke. Otherwise the app sees Ctrl+Alt+C instead of Ctrl+C. This is the most common bug in tools like this.
@@ -374,7 +374,7 @@ enable_accessibility_on_start = true
 - Settings window (`egui`): voice preview, speed, hotkey rebinding.
 - Per-app strategy memory.
 - **Ubuntu: `.deb` via `cargo-deb`**, which registers the keybinding for the user on first launch and installs autostart. Optionally a PPA.
-- Windows: MSI + winget, code signed.
+- Windows: installer + winget.
 
 ### Phase 5: Later
 - Other distros and desktops: KDE Plasma (data-control PRIMARY), Sway/Hyprland, Fedora; Flatpak.
@@ -420,7 +420,7 @@ Automated tests:
 | No GlobalShortcuts portal on Ubuntu 24.04 | GNOME custom keybinding + IPC works on both releases |
 | Hotkey conflicts (e.g. JetBrains Ctrl+Alt+S) | Configurable; `doctor` warns |
 | Clipboard fallback on Windows pollutes history | Prefer UIA; always restore; setting to turn it off |
-| Elevated windows on Windows | Clear message; optional signed `uiAccess` build |
+| Elevated windows on Windows | Clear message |
 | Reading sensitive text | Skip password fields; fully offline |
 
 ---

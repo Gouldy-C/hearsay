@@ -16,7 +16,7 @@ The installer:
 
 Then highlight any text and press **Ctrl+Alt+S**. To choose a voice, use the speaker icon in the system tray.
 
-> **Windows "protected your PC" warning?** The builds aren't code-signed yet. Click *More info → Run anyway*. Signing is in progress; see [docs/SIGNING.md](https://github.com/Gouldy-C/hearsay/blob/main/docs/SIGNING.md).
+> **Windows "protected your PC" warning?** Windows shows this for new apps it hasn't seen often yet. Click *More info → Run anyway*.
 
 To check your download, compare it with the checksums in [`SHA256SUMS.txt`](https://github.com/Gouldy-C/hearsay/releases/latest/download/SHA256SUMS.txt).
 
