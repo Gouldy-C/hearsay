@@ -1,0 +1,178 @@
+use anyhow::{Result, bail};
+use std::path::Path;
+use std::time::Duration;
+
+use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::System::Registry::{
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, TranslateMessage,
+};
+use windows::core::{PCWSTR, w};
+
+const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_VALUE: PCWSTR = w!("Hearsay");
+
+/// Start the background service fully detached.
+///
+/// `std::process::Command` always lets the child inherit every inheritable
+/// handle, including a parent shell's output pipe, so a shell waiting on
+/// `hearsay start | ...` would hang until the service exits. Calling
+/// CreateProcessW with inheritance off avoids that.
+pub fn start_service_detached() -> Result<()> {
+    let exe = super::service_exe()?;
+    let mut command = format!("\"{}\"", exe.display());
+    if exe.file_stem().is_some_and(|s| s == "hearsay") {
+        command.push_str(" run");
+    }
+    spawn_detached(&command)
+}
+
+/// Run a command line with no console window and no inherited handles.
+fn spawn_detached(command: &str) -> Result<()> {
+    use windows::Win32::System::Threading::{
+        CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateProcessW, DETACHED_PROCESS, PROCESS_INFORMATION,
+        STARTUPINFOW,
+    };
+    use windows::core::PWSTR;
+
+    let mut wide: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
+    let startup = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let mut info = PROCESS_INFORMATION::default();
+    unsafe {
+        CreateProcessW(
+            PCWSTR::null(),
+            Some(PWSTR(wide.as_mut_ptr())),
+            None,
+            None,
+            false,
+            DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+            None,
+            PCWSTR::null(),
+            &startup,
+            &mut info,
+        )
+        .map_err(|e| anyhow::anyhow!("running {command}: {e}"))?;
+        let _ = windows::Win32::Foundation::CloseHandle(info.hProcess);
+        let _ = windows::Win32::Foundation::CloseHandle(info.hThread);
+    }
+    Ok(())
+}
+
+/// Process window messages (tray icon, hotkeys) for up to `timeout`.
+pub fn pump_messages(timeout: Duration) {
+    unsafe {
+        MsgWaitForMultipleObjects(None, false, timeout.as_millis() as u32, QS_ALLINPUT);
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+pub fn autostart_enabled() -> bool {
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, RRF_RT_REG_SZ, None, None, None) == ERROR_SUCCESS }
+}
+
+pub fn set_autostart(enable: bool) -> Result<()> {
+    unsafe {
+        if enable {
+            let exe = super::service_exe()?;
+            let command = format!("\"{}\"", exe.display());
+            let wide: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
+            let err = RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                RUN_KEY,
+                RUN_VALUE,
+                REG_SZ.0,
+                Some(wide.as_ptr() as *const _),
+                (wide.len() * 2) as u32,
+            );
+            if err != ERROR_SUCCESS {
+                bail!("could not write the startup registry entry ({err:?})");
+            }
+        } else if autostart_enabled() {
+            let err = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE);
+            if err != ERROR_SUCCESS {
+                bail!("could not remove the startup registry entry ({err:?})");
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn open_file(path: &Path) {
+    let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
+}
+
+pub fn describe_session() -> String {
+    "Windows".into()
+}
+
+// ---------------------------------------------------------------- install
+
+/// Per-user install location: `%LOCALAPPDATA%\Programs\Hearsay`.
+pub fn install_dir() -> std::path::PathBuf {
+    directories::BaseDirs::new().expect("home dir").data_local_dir().join("Programs").join("Hearsay")
+}
+
+fn start_menu_shortcut() -> std::path::PathBuf {
+    directories::BaseDirs::new()
+        .expect("home dir")
+        .config_dir()
+        .join("Microsoft\\Windows\\Start Menu\\Programs\\Hearsay.lnk")
+}
+
+fn powershell(script: &str) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let status = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .status()?;
+    if !status.success() {
+        bail!("powershell failed: {script}");
+    }
+    Ok(())
+}
+
+fn ps_quote(p: &Path) -> String {
+    format!("'{}'", p.display().to_string().replace('\'', "''"))
+}
+
+/// Start Menu shortcut, and the install folder on the user's PATH so `hearsay` works in any terminal.
+pub fn post_install(dir: &Path) -> Result<()> {
+    let target = dir.join("hearsayw.exe");
+    powershell(&format!(
+        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut({lnk}); $s.TargetPath = {target}; \
+         $s.WorkingDirectory = {dir}; $s.Description = 'Read selected text aloud (Ctrl+Alt+S)'; $s.Save()",
+        lnk = ps_quote(&start_menu_shortcut()),
+        target = ps_quote(&target),
+        dir = ps_quote(dir),
+    ))?;
+    powershell(&format!(
+        "$d = {dir}; $p = [Environment]::GetEnvironmentVariable('Path', 'User'); \
+         if (-not $p) {{ $p = '' }}; \
+         if (($p -split ';') -notcontains $d) {{ [Environment]::SetEnvironmentVariable('Path', (($p.TrimEnd(';') + ';' + $d).TrimStart(';')), 'User') }}",
+        dir = ps_quote(dir),
+    ))?;
+    Ok(())
+}
+
+pub fn pre_uninstall(dir: &Path) -> Result<()> {
+    let _ = std::fs::remove_file(start_menu_shortcut());
+    powershell(&format!(
+        "$d = {dir}; $p = [Environment]::GetEnvironmentVariable('Path', 'User'); \
+         if ($p) {{ [Environment]::SetEnvironmentVariable('Path', ((($p -split ';') | Where-Object {{ $_ -and $_ -ne $d }}) -join ';'), 'User') }}",
+        dir = ps_quote(dir),
+    ))
+}
+
+/// Delete the install folder after this process exits (a running .exe can't delete itself).
+pub fn remove_dir_after_exit(dir: &Path) -> Result<()> {
+    spawn_detached(&format!("cmd.exe /c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", dir.display()))
+}

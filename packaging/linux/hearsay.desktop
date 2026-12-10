@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Hearsay
+Comment=Highlight text anywhere and press Ctrl+Alt+S to hear it read aloud
+Exec=hearsayw
+Icon=audio-speakers
+Terminal=false
+Categories=Utility;Accessibility;

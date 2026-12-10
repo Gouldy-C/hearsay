@@ -1,0 +1,7 @@
+# sherpa-onnx's prebuilt Windows libraries use the static MSVC runtime (/MT),
+# so our binary must use it too or the link fails with LNK2038.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
