@@ -9,7 +9,7 @@ RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 ENV PATH=/root/.cargo/bin:$PATH
 RUN cargo install cargo-deb --locked
 WORKDIR /src
-COPY Cargo.toml Cargo.lock README.md LICENSE ./
+COPY Cargo.toml Cargo.lock build.rs README.md LICENSE ./
 COPY src ./src
 COPY examples ./examples
 COPY packaging ./packaging
