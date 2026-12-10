@@ -1,15 +1,53 @@
-//! Tray icon and menu: voice choice (featured female + male, plus every other
-//! voice), speed, start at login, and quick actions.
+//! Tray icon and menu.
+//!
+//! Top level: quick actions, the featured female/male voices, more voices,
+//! speed, and **Settings ▸**, which exposes every option in `config.toml`.
+//! After any change the daemon calls [`Tray::refresh`], which recomputes every
+//! check mark and label from the config, so the menu always shows the truth.
 
 use anyhow::Result;
 use std::collections::HashMap;
-use tray_icon::menu::{CheckMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::menu::{CheckMenuItem, IsMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::config::Config;
 use crate::voices::{self, Accent, Gender};
 
 pub const SPEEDS: &[f32] = &[0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
+
+/// Which hotkey a preset applies to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HotkeySlot {
+    Speak,
+    Stop,
+    Pause,
+    /// Faster + slower, set together.
+    Speed,
+    ReadClipboard,
+    ToggleVoice,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Setting {
+    Volume(f32),
+    FirstChunkWords(usize),
+    LeadIn(u32),
+    BluetoothLeadIn(u32),
+    KeepAwake(u32),
+    Threads(i32),
+    /// Slot, primary key ("" = off), secondary key (for the speed pair).
+    Hotkey(HotkeySlot, &'static str, &'static str),
+    ToggleAnnounceNothing,
+    ToggleShortenUrls,
+    ToggleStripMarkdown,
+    MaxChars(usize),
+    ToggleAccessibility,
+    TogglePrimarySelection,
+    ToggleSimulatedCopy,
+    CopyTimeout(u64),
+    ToggleGnomeShortcuts,
+    ToggleLinuxAccessibility,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuAction {
@@ -20,48 +58,116 @@ pub enum MenuAction {
     FeaturedMale,
     Voice(&'static str),
     Speed(f32),
+    Set(Setting),
     Autostart,
     OpenConfig,
     OpenLog,
+    ResetSettings,
     Quit,
+}
+
+type Pred = Box<dyn Fn(&Config) -> bool>;
+type Label = Box<dyn Fn(&Config) -> String>;
+
+enum Labeled {
+    Item(MenuItem),
+    Sub(Submenu),
+    Check(CheckMenuItem),
+}
+
+/// Collects menu items, their actions, and how to refresh them from the config.
+#[derive(Default)]
+struct Builder {
+    actions: HashMap<MenuId, MenuAction>,
+    checks: Vec<(CheckMenuItem, Pred)>,
+    labels: Vec<(Labeled, Label)>,
+}
+
+impl Builder {
+    fn item(&mut self, text: &str, action: MenuAction) -> MenuItem {
+        let i = MenuItem::new(text, true, None);
+        self.actions.insert(i.id().clone(), action);
+        i
+    }
+
+    fn check(&mut self, text: &str, action: MenuAction, checked: impl Fn(&Config) -> bool + 'static) -> CheckMenuItem {
+        let c = CheckMenuItem::new(text, true, false, None);
+        self.actions.insert(c.id().clone(), action);
+        self.checks.push((c.clone(), Box::new(checked)));
+        c
+    }
+
+    /// A submenu of mutually exclusive choices. `title` gets the current
+    /// choice appended, e.g. "Volume: 80%".
+    fn choice<T: PartialEq + Copy + 'static>(
+        &mut self,
+        title: &'static str,
+        options: &[(T, &str)],
+        action: impl Fn(T) -> MenuAction,
+        current: impl Fn(&Config) -> T + Clone + 'static,
+    ) -> Result<Submenu> {
+        let sub = Submenu::new(title, true);
+        let names: Vec<(T, String)> = options.iter().map(|(v, n)| (*v, n.to_string())).collect();
+        for (value, name) in options {
+            let value = *value;
+            let cur = current.clone();
+            let c = self.check(name, action(value), move |cfg| cur(cfg) == value);
+            sub.append(&c)?;
+        }
+        let cur = current.clone();
+        self.labels.push((
+            Labeled::Sub(sub.clone()),
+            Box::new(move |cfg| {
+                let v = cur(cfg);
+                match names.iter().find(|(o, _)| *o == v) {
+                    Some((_, n)) => format!("{title}: {n}"),
+                    None => format!("{title}: custom"),
+                }
+            }),
+        ));
+        Ok(sub)
+    }
+
+    fn label(&mut self, item: Labeled, f: impl Fn(&Config) -> String + 'static) {
+        self.labels.push((item, Box::new(f)));
+    }
+}
+
+fn hotkey_label(h: &str) -> String {
+    if h.trim().is_empty() { "off".into() } else { h.replace("Equal", "=").replace("Minus", "-") }
 }
 
 pub struct Tray {
     icon: TrayIcon,
     actions: HashMap<MenuId, MenuAction>,
     status: MenuItem,
-    female: CheckMenuItem,
-    male: CheckMenuItem,
-    voice_items: Vec<(&'static str, CheckMenuItem)>,
-    speed_items: Vec<(f32, CheckMenuItem)>,
+    checks: Vec<(CheckMenuItem, Pred)>,
+    labels: Vec<(Labeled, Label)>,
     autostart: CheckMenuItem,
 }
 
 impl Tray {
     pub fn new(cfg: &Config, autostart_on: bool) -> Result<Self> {
-        let mut actions = HashMap::new();
+        let mut b = Builder::default();
         let menu = Menu::new();
-        let mut item = |text: &str, action: MenuAction| {
-            let i = MenuItem::new(text, true, None);
-            actions.insert(i.id().clone(), action);
-            i
-        };
 
         let status = MenuItem::new("Loading voice…", false, None);
-        let speak = item(&format!("Read selection  ({})", cfg.hotkeys.speak), MenuAction::Speak);
-        let pause = item(&format!("Pause / resume  ({})", cfg.hotkeys.pause), MenuAction::Pause);
-        let stop = item(&format!("Stop  ({})", cfg.hotkeys.stop), MenuAction::Stop);
-        let open_config = item("Settings file…", MenuAction::OpenConfig);
-        let open_log = item("Log file…", MenuAction::OpenLog);
-        let quit = item("Quit", MenuAction::Quit);
+        let speak = b.item("Read selection", MenuAction::Speak);
+        b.label(Labeled::Item(speak.clone()), |c| format!("Read selection  ({})", hotkey_label(&c.hotkeys.speak)));
+        let pause = b.item("Pause / resume", MenuAction::Pause);
+        b.label(Labeled::Item(pause.clone()), |c| format!("Pause / resume  ({})", hotkey_label(&c.hotkeys.pause)));
+        let stop = b.item("Stop", MenuAction::Stop);
+        b.label(Labeled::Item(stop.clone()), |c| format!("Stop  ({})", hotkey_label(&c.hotkeys.stop)));
 
-        let female = CheckMenuItem::new("", true, false, None);
-        let male = CheckMenuItem::new("", true, false, None);
-        actions.insert(female.id().clone(), MenuAction::FeaturedFemale);
-        actions.insert(male.id().clone(), MenuAction::FeaturedMale);
+        // Featured voices.
+        let female = b.check("", MenuAction::FeaturedFemale, |c| c.speech.voice == c.speech.featured_female);
+        b.label(Labeled::Check(female.clone()), |c| {
+            format!("Female voice: {}", voices::resolve(&c.speech.featured_female).label())
+        });
+        let male = b.check("", MenuAction::FeaturedMale, |c| c.speech.voice == c.speech.featured_male);
+        b.label(Labeled::Check(male.clone()), |c| format!("Male voice: {}", voices::resolve(&c.speech.featured_male).label()));
 
         let more = Submenu::new("More voices", true);
-        let mut voice_items = Vec::new();
         for (accent, gender, heading) in [
             (Accent::American, Gender::Female, "American female"),
             (Accent::American, Gender::Male, "American male"),
@@ -70,26 +176,27 @@ impl Tray {
         ] {
             let group = Submenu::new(heading, true);
             for v in voices::VOICES.iter().filter(|v| v.accent == accent && v.gender == gender) {
-                let c = CheckMenuItem::new(v.name, true, false, None);
-                actions.insert(c.id().clone(), MenuAction::Voice(v.id));
-                group.append(&c)?;
-                voice_items.push((v.id, c));
+                let id = v.id;
+                group.append(&b.check(v.name, MenuAction::Voice(id), move |c| c.speech.voice == id))?;
             }
             more.append(&group)?;
         }
 
-        let speed = Submenu::new("Speed", true);
-        let mut speed_items = Vec::new();
-        for &s in SPEEDS {
-            let c = CheckMenuItem::new(format!("{s}×"), true, false, None);
-            actions.insert(c.id().clone(), MenuAction::Speed(s));
-            speed.append(&c)?;
-            speed_items.push((s, c));
-        }
+        let speeds: Vec<(f32, String)> = SPEEDS.iter().map(|s| (*s, format!("{s}×"))).collect();
+        let speed_opts: Vec<(f32, &str)> = speeds.iter().map(|(s, n)| (*s, n.as_str())).collect();
+        let speed = b.choice("Speed", &speed_opts, MenuAction::Speed, |c| c.speech.speed)?;
 
-        let autostart = CheckMenuItem::new("Start at login", true, autostart_on, None);
-        actions.insert(autostart.id().clone(), MenuAction::Autostart);
+        let settings = Self::settings_menu(&mut b, cfg)?;
+        let autostart = b.check("Start at login", MenuAction::Autostart, |_| crate::platform::autostart_enabled());
+        settings.append_items(&[
+            &PredefinedMenuItem::separator(),
+            &autostart,
+            &b.item("Open settings file…", MenuAction::OpenConfig),
+            &b.item("Open log file…", MenuAction::OpenLog),
+            &b.item("Reset all settings to defaults", MenuAction::ResetSettings),
+        ])?;
 
+        let quit = b.item("Quit Hearsay", MenuAction::Quit);
         menu.append_items(&[
             &status,
             &PredefinedMenuItem::separator(),
@@ -102,9 +209,7 @@ impl Tray {
             &more,
             &speed,
             &PredefinedMenuItem::separator(),
-            &autostart,
-            &open_config,
-            &open_log,
+            &settings,
             &PredefinedMenuItem::separator(),
             &quit,
         ])?;
@@ -115,10 +220,192 @@ impl Tray {
             .with_icon(Icon::from_rgba(icon_rgba(32), 32, 32)?)
             .build()?;
 
-        let tray = Self { icon, actions, status, female, male, voice_items, speed_items, autostart };
-        tray.show_voice(cfg);
-        tray.show_speed(cfg.speech.speed);
+        let tray = Self { icon, actions: b.actions, status, checks: b.checks, labels: b.labels, autostart };
+        tray.refresh(cfg);
+        tray.autostart.set_checked(autostart_on);
         Ok(tray)
+    }
+
+    fn settings_menu(b: &mut Builder, _cfg: &Config) -> Result<Submenu> {
+        use MenuAction::Set;
+        let settings = Submenu::new("Settings", true);
+
+        // --- Sound
+        let volume = b.choice(
+            "Volume",
+            &[(1.0f32, "100%"), (0.8, "80%"), (0.6, "60%"), (0.4, "40%"), (0.2, "20%")],
+            |v| Set(Setting::Volume(v)),
+            |c| c.speech.volume,
+        )?;
+        let responsiveness = b.choice(
+            "Start speaking",
+            &[
+                (4usize, "Fastest (first 4 words)"),
+                (6, "Fast (first 6 words)"),
+                (10, "Balanced (first 10 words)"),
+                (16, "Smoothest (first 16 words)"),
+            ],
+            |v| Set(Setting::FirstChunkWords(v)),
+            |c| c.speech.first_chunk_words,
+        )?;
+
+        // --- Headphones / audio wake-up
+        let wake = Submenu::new("Headphones & audio wake-up", true);
+        wake.append_items(&[
+            &b.choice(
+                "Wake-up time",
+                &[(0u32, "None"), (100, "100 ms"), (150, "150 ms"), (250, "250 ms"), (400, "400 ms")],
+                |v| Set(Setting::LeadIn(v)),
+                |c| c.speech.lead_in_ms,
+            )?,
+            &b.choice(
+                "Extra for Bluetooth",
+                &[(0u32, "None"), (150, "150 ms"), (300, "300 ms"), (500, "500 ms"), (800, "800 ms")],
+                |v| Set(Setting::BluetoothLeadIn(v)),
+                |c| c.speech.bluetooth_lead_in_ms,
+            )?,
+            &b.choice(
+                "Keep headphones awake",
+                &[(0u32, "Off"), (30, "30 seconds"), (120, "2 minutes"), (600, "10 minutes"), (86_400, "Always")],
+                |v| Set(Setting::KeepAwake(v)),
+                |c| c.speech.keep_awake_secs,
+            )?,
+        ])?;
+
+        // --- Hotkeys
+        let hotkeys = Submenu::new("Hotkeys", true);
+        let slots: [(HotkeySlot, &'static str, &[(&'static str, &'static str, &'static str)]); 6] = [
+            (
+                HotkeySlot::Speak,
+                "Read selection",
+                &[
+                    ("Ctrl+Alt+S", "", "Ctrl+Alt+S"),
+                    ("Ctrl+Alt+R", "", "Ctrl+Alt+R"),
+                    ("Ctrl+Shift+Space", "", "Ctrl+Shift+Space"),
+                    ("Ctrl+Alt+Space", "", "Ctrl+Alt+Space"),
+                ],
+            ),
+            (HotkeySlot::Stop, "Stop", &[("Ctrl+Alt+X", "", "Ctrl+Alt+X"), ("Ctrl+Alt+Q", "", "Ctrl+Alt+Q"), ("", "", "Off")]),
+            (
+                HotkeySlot::Pause,
+                "Pause / resume",
+                &[("Ctrl+Alt+P", "", "Ctrl+Alt+P"), ("Ctrl+Alt+Z", "", "Ctrl+Alt+Z"), ("", "", "Off")],
+            ),
+            (
+                HotkeySlot::Speed,
+                "Faster / slower",
+                &[
+                    ("Ctrl+Alt+Equal", "Ctrl+Alt+Minus", "Ctrl+Alt+= / -"),
+                    ("Ctrl+Alt+Up", "Ctrl+Alt+Down", "Ctrl+Alt+Up / Down"),
+                    ("", "", "Off"),
+                ],
+            ),
+            (
+                HotkeySlot::ReadClipboard,
+                "Read clipboard",
+                &[("Ctrl+Alt+C", "", "Ctrl+Alt+C"), ("Ctrl+Alt+V", "", "Ctrl+Alt+V"), ("", "", "Off")],
+            ),
+            (
+                HotkeySlot::ToggleVoice,
+                "Switch female/male voice",
+                &[("", "", "Off"), ("Ctrl+Alt+M", "", "Ctrl+Alt+M"), ("Ctrl+Alt+F", "", "Ctrl+Alt+F")],
+            ),
+        ];
+        for (slot, title, presets) in slots {
+            let get = move |c: &Config| -> &'static str {
+                let current = match slot {
+                    HotkeySlot::Speak => &c.hotkeys.speak,
+                    HotkeySlot::Stop => &c.hotkeys.stop,
+                    HotkeySlot::Pause => &c.hotkeys.pause,
+                    HotkeySlot::Speed => &c.hotkeys.faster,
+                    HotkeySlot::ReadClipboard => &c.hotkeys.read_clipboard,
+                    HotkeySlot::ToggleVoice => &c.hotkeys.toggle_voice,
+                };
+                presets.iter().find(|(k, _, _)| k.eq_ignore_ascii_case(current)).map_or("custom", |(k, _, _)| *k)
+            };
+            let options: Vec<(&'static str, &str)> = presets.iter().map(|(k, _, label)| (*k, *label)).collect();
+            let sub = b.choice(
+                title,
+                &options,
+                move |k| {
+                    let second = presets.iter().find(|(p, _, _)| *p == k).map_or("", |(_, s, _)| *s);
+                    Set(Setting::Hotkey(slot, k, second))
+                },
+                get,
+            )?;
+            hotkeys.append(&sub)?;
+        }
+        hotkeys.append_items(&[
+            &PredefinedMenuItem::separator(),
+            &b.item("Other keys… (edit settings file)", MenuAction::OpenConfig),
+        ])?;
+
+        // --- Reading
+        let reading = Submenu::new("Reading", true);
+        reading.append_items(&[
+            &b.check("Say \"No text selected\" when nothing is highlighted", Set(Setting::ToggleAnnounceNothing), |c| {
+                c.speech.announce_nothing_selected
+            }),
+            &b.check("Read web links as \"link to site\"", Set(Setting::ToggleShortenUrls), |c| c.text.shorten_urls),
+            &b.check("Skip Markdown symbols (#, *, `)", Set(Setting::ToggleStripMarkdown), |c| c.text.strip_markdown),
+            &b.choice(
+                "Longest selection",
+                &[(10_000usize, "10,000 characters"), (50_000, "50,000 characters"), (200_000, "200,000 characters")],
+                |v| Set(Setting::MaxChars(v)),
+                |c| c.text.max_chars,
+            )?,
+        ])?;
+
+        // --- Capturing text
+        let capture = Submenu::new("Getting the selected text", true);
+        capture.append(&b.check(
+            "Ask apps directly (accessibility; clipboard untouched)",
+            Set(Setting::ToggleAccessibility),
+            |c| c.capture.use_accessibility,
+        ))?;
+        if cfg!(target_os = "linux") {
+            capture.append(&b.check(
+                "Use the middle-click (PRIMARY) selection",
+                Set(Setting::TogglePrimarySelection),
+                |c| c.capture.use_primary_selection,
+            ))?;
+        }
+        capture.append_items(&[
+            &b.check("Copy fallback (presses Ctrl+C, restores your clipboard)", Set(Setting::ToggleSimulatedCopy), |c| {
+                c.capture.allow_simulated_copy
+            }),
+            &b.choice(
+                "Copy fallback wait",
+                &[(200u64, "200 ms"), (400, "400 ms"), (800, "800 ms")],
+                |v| Set(Setting::CopyTimeout(v)),
+                |c| c.capture.copy_timeout_ms,
+            )?,
+        ])?;
+
+        // --- Performance
+        let threads = b.choice(
+            "CPU threads for the voice",
+            &[(0i32, "Automatic"), (2, "2"), (4, "4"), (8, "8"), (12, "12")],
+            |v| Set(Setting::Threads(v)),
+            |c| c.speech.threads,
+        )?;
+
+        let mut items: Vec<&dyn IsMenuItem> = vec![&volume, &responsiveness, &wake, &hotkeys, &reading, &capture, &threads];
+        let linux_menu;
+        if cfg!(target_os = "linux") {
+            linux_menu = Submenu::new("Linux desktop", true);
+            linux_menu.append_items(&[
+                &b.check("Manage GNOME keyboard shortcuts", Set(Setting::ToggleGnomeShortcuts), |c| {
+                    c.linux.manage_gnome_shortcuts
+                }),
+                &b.check("Turn on desktop accessibility support", Set(Setting::ToggleLinuxAccessibility), |c| {
+                    c.linux.enable_accessibility
+                }),
+            ])?;
+            items.push(&linux_menu);
+        }
+        settings.append_items(&items)?;
+        Ok(settings)
     }
 
     pub fn action(&self, id: &MenuId) -> Option<MenuAction> {
@@ -130,21 +417,18 @@ impl Tray {
         let _ = self.icon.set_tooltip(Some(format!("Hearsay — {text}")));
     }
 
-    pub fn show_voice(&self, cfg: &Config) {
-        let f = voices::resolve(&cfg.speech.featured_female);
-        let m = voices::resolve(&cfg.speech.featured_male);
-        self.female.set_text(format!("Female voice: {}", f.label()));
-        self.male.set_text(format!("Male voice: {}", m.label()));
-        self.female.set_checked(cfg.speech.voice == f.id);
-        self.male.set_checked(cfg.speech.voice == m.id);
-        for (id, item) in &self.voice_items {
-            item.set_checked(*id == cfg.speech.voice);
+    /// Recompute every check mark and label from the config.
+    pub fn refresh(&self, cfg: &Config) {
+        for (item, checked) in &self.checks {
+            item.set_checked(checked(cfg));
         }
-    }
-
-    pub fn show_speed(&self, speed: f32) {
-        for (s, item) in &self.speed_items {
-            item.set_checked((s - speed).abs() < 0.01);
+        for (item, label) in &self.labels {
+            let text = label(cfg);
+            match item {
+                Labeled::Item(i) => i.set_text(text),
+                Labeled::Sub(s) => s.set_text(text),
+                Labeled::Check(c) => c.set_text(text),
+            }
         }
     }
 

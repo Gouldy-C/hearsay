@@ -11,7 +11,7 @@ use crate::ipc::{self, Request, Response};
 use crate::model::{self, ModelFiles};
 use crate::selection::{CaptureWorker, Captured, Source};
 use crate::speech::{Speech, SpeechOptions, Status};
-use crate::tray::{MenuAction, Tray};
+use crate::tray::{HotkeySlot, MenuAction, Setting, Tray};
 use crate::{paths, platform, text, voices};
 
 enum Event {
@@ -40,6 +40,7 @@ struct App {
     speech: Option<Speech>,
     capture: CaptureWorker,
     tray: Option<Tray>,
+    hotkeys: Hotkeys,
     last_status: Option<(Status, Option<String>)>,
     quit: bool,
 }
@@ -47,7 +48,7 @@ struct App {
 pub fn run() -> Result<()> {
     if ipc::is_running() {
         tracing::info!("already running");
-        println!("Screen reader is already running.");
+        println!("Hearsay is already running.");
         return Ok(());
     }
     let cfg = Config::load().unwrap_or_else(|e| {
@@ -75,6 +76,8 @@ pub fn run() -> Result<()> {
         std::thread::spawn(crate::selection::enable_accessibility);
     }
 
+    #[cfg(windows)]
+    platform::sync_menu_theme();
     let menu_tx = tx.clone();
     tray_icon::menu::MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: tray_icon::menu::MenuEvent| {
         let _ = menu_tx.send(Event::Menu(e.id));
@@ -89,11 +92,11 @@ pub fn run() -> Result<()> {
 
     let hotkeys = install_hotkeys(&cfg, tx.clone());
 
-    let mut app = App { cfg, tx: tx.clone(), speech: None, capture, tray, last_status: None, quit: false };
+    let mut app = App { cfg, tx: tx.clone(), speech: None, capture, tray, hotkeys, last_status: None, quit: false };
     app.start_speech_or_download();
 
     tracing::info!("running; {} reads the selection", app.cfg.hotkeys.speak);
-    event_loop(&mut app, &rx, &hotkeys);
+    event_loop(&mut app, &rx);
 
     if let Some(s) = &app.speech {
         s.stop();
@@ -103,23 +106,29 @@ pub fn run() -> Result<()> {
 }
 
 #[cfg(windows)]
-fn event_loop(app: &mut App, rx: &Receiver<Event>, hotkeys: &Hotkeys) {
+fn event_loop(app: &mut App, rx: &Receiver<Event>) {
+    let mut last_theme_check = std::time::Instant::now();
     while !app.quit {
         platform::pump_messages(Duration::from_millis(30));
         while let Ok(ev) = rx.try_recv() {
-            app.handle(ev, hotkeys);
+            app.handle(ev);
         }
         app.refresh_status();
+        // Follow light/dark theme changes for the tray menu.
+        if last_theme_check.elapsed() > Duration::from_secs(1) {
+            platform::sync_menu_theme();
+            last_theme_check = std::time::Instant::now();
+        }
     }
 }
 
 #[cfg(not(windows))]
-fn event_loop(app: &mut App, rx: &Receiver<Event>, hotkeys: &Hotkeys) {
+fn event_loop(app: &mut App, rx: &Receiver<Event>) {
     while !app.quit {
         if let Ok(ev) = rx.recv_timeout(Duration::from_millis(200)) {
-            app.handle(ev, hotkeys);
+            app.handle(ev);
             while let Ok(ev) = rx.try_recv() {
-                app.handle(ev, hotkeys);
+                app.handle(ev);
             }
         }
         app.refresh_status();
@@ -129,13 +138,28 @@ fn event_loop(app: &mut App, rx: &Receiver<Event>, hotkeys: &Hotkeys) {
 // ------------------------------------------------------------------ hotkeys
 
 struct Hotkeys {
-    _manager: Option<global_hotkey::GlobalHotKeyManager>,
+    manager: Option<global_hotkey::GlobalHotKeyManager>,
+    registered: Vec<global_hotkey::hotkey::HotKey>,
     map: Vec<(u32, Action)>,
+    /// Hotkeys that couldn't be registered (usually taken by another app).
+    failed: Vec<String>,
 }
 
 impl Hotkeys {
+    fn none() -> Self {
+        Self { manager: None, registered: Vec::new(), map: Vec::new(), failed: Vec::new() }
+    }
+
     fn action(&self, id: u32) -> Option<Action> {
         self.map.iter().find(|(i, _)| *i == id).map(|(_, a)| *a)
+    }
+}
+
+impl Drop for Hotkeys {
+    fn drop(&mut self) {
+        if let Some(m) = &self.manager {
+            let _ = m.unregister_all(&self.registered);
+        }
     }
 }
 
@@ -160,13 +184,13 @@ fn install_hotkeys(cfg: &Config, tx: Sender<Event>) -> Hotkeys {
                 Ok(()) => tracing::info!("GNOME keyboard shortcuts installed"),
                 Err(e) => tracing::error!("could not create GNOME shortcuts: {e:#}"),
             }
-            return Hotkeys { _manager: None, map: Vec::new() };
+            return Hotkeys::none();
         }
         if platform::is_wayland() {
             tracing::warn!(
                 "this Wayland desktop doesn't allow global hotkeys; bind a custom shortcut to `hearsay speak` in your desktop settings"
             );
-            return Hotkeys { _manager: None, map: Vec::new() };
+            return Hotkeys::none();
         }
     }
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
@@ -174,20 +198,29 @@ fn install_hotkeys(cfg: &Config, tx: Sender<Event>) -> Hotkeys {
         Ok(m) => m,
         Err(e) => {
             tracing::error!("global hotkeys unavailable: {e}");
-            return Hotkeys { _manager: None, map: Vec::new() };
+            return Hotkeys::none();
         }
     };
-    let mut map = Vec::new();
+    let (mut map, mut registered, mut failed) = (Vec::new(), Vec::new(), Vec::new());
     for (spec, action) in hotkey_list(cfg) {
         if spec.trim().is_empty() {
             continue;
         }
         match spec.parse::<HotKey>() {
             Ok(hk) => match manager.register(hk) {
-                Ok(()) => map.push((hk.id(), action)),
-                Err(e) => tracing::error!("hotkey {spec} for {action:?} is unavailable (in use by another app?): {e}"),
+                Ok(()) => {
+                    map.push((hk.id(), action));
+                    registered.push(hk);
+                }
+                Err(e) => {
+                    tracing::error!("hotkey {spec} for {action:?} is unavailable (in use by another app?): {e}");
+                    failed.push(spec.to_string());
+                }
             },
-            Err(e) => tracing::error!("invalid hotkey {spec:?}: {e}"),
+            Err(e) => {
+                tracing::error!("invalid hotkey {spec:?}: {e}");
+                failed.push(spec.to_string());
+            }
         }
     }
     GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
@@ -195,7 +228,7 @@ fn install_hotkeys(cfg: &Config, tx: Sender<Event>) -> Hotkeys {
             let _ = tx.send(Event::Hotkey(e.id()));
         }
     }));
-    Hotkeys { _manager: Some(manager), map }
+    Hotkeys { manager: Some(manager), registered, map, failed }
 }
 
 // ------------------------------------------------------------------ the app
@@ -258,10 +291,10 @@ impl App {
         }
     }
 
-    fn handle(&mut self, ev: Event, hotkeys: &Hotkeys) {
+    fn handle(&mut self, ev: Event) {
         match ev {
             Event::Hotkey(id) => {
-                if let Some(a) = hotkeys.action(id) {
+                if let Some(a) = self.hotkeys.action(id) {
                     self.action(a);
                 }
             }
@@ -333,9 +366,7 @@ impl App {
         if let Some(sp) = &self.speech {
             sp.set_speed(s);
         }
-        if let Some(t) = &self.tray {
-            t.show_speed(s);
-        }
+        self.refresh_tray();
         self.save_config();
         Response::ok(format!("speed {s:.2}×"))
     }
@@ -355,9 +386,7 @@ impl App {
                 sp.speak_with(format!("Hi, I'm {}. This is how I sound.", v.name), Some(v.sid));
             }
         }
-        if let Some(t) = &self.tray {
-            t.show_voice(&self.cfg);
-        }
+        self.refresh_tray();
         self.save_config();
         Response::ok(format!("voice {}", v.label()))
     }
@@ -439,10 +468,152 @@ impl App {
                     t.show_autostart(platform::autostart_enabled());
                 }
             }
+            MenuAction::Set(setting) => self.apply_setting(setting),
+            MenuAction::ResetSettings => {
+                self.cfg = Config::default();
+                self.apply_all();
+            }
             MenuAction::OpenConfig => platform::open_file(&paths::config_file()),
             MenuAction::OpenLog => platform::open_file(&paths::log_file()),
             MenuAction::Quit => self.quit = true,
         }
+    }
+
+    fn refresh_tray(&self) {
+        if let Some(t) = &self.tray {
+            t.refresh(&self.cfg);
+        }
+    }
+
+    /// Re-register hotkeys after a change, and say if any are taken.
+    fn reinstall_hotkeys(&mut self) {
+        self.hotkeys = Hotkeys::none(); // unregister the old ones first
+        self.hotkeys = install_hotkeys(&self.cfg, self.tx.clone());
+        if !self.hotkeys.failed.is_empty() {
+            self.set_status(&format!("In use by another app: {}", self.hotkeys.failed.join(", ")));
+            self.last_status = None; // show "Ready" again on the next status change
+        }
+    }
+
+    fn restart_capture(&mut self) {
+        let tx = self.tx.clone();
+        self.capture = CaptureWorker::start(self.cfg.capture.clone(), move |source, captured| {
+            let _ = tx.send(Event::Captured(source, captured));
+        });
+    }
+
+    fn apply_timing(&self) {
+        if let Some(sp) = &self.speech {
+            let s = &self.cfg.speech;
+            sp.set_timing(s.first_chunk_words, s.lead_in_ms, s.bluetooth_lead_in_ms, s.keep_awake_secs);
+        }
+    }
+
+    /// Apply one change from the Settings menu, live.
+    fn apply_setting(&mut self, setting: Setting) {
+        let c = &mut self.cfg;
+        match setting {
+            Setting::Volume(v) => {
+                c.speech.volume = v;
+                if let Some(sp) = &self.speech {
+                    sp.set_volume(v);
+                }
+            }
+            Setting::FirstChunkWords(n) => {
+                c.speech.first_chunk_words = n;
+                self.apply_timing();
+            }
+            Setting::LeadIn(ms) => {
+                c.speech.lead_in_ms = ms;
+                self.apply_timing();
+            }
+            Setting::BluetoothLeadIn(ms) => {
+                c.speech.bluetooth_lead_in_ms = ms;
+                self.apply_timing();
+            }
+            Setting::KeepAwake(secs) => {
+                c.speech.keep_awake_secs = secs;
+                self.apply_timing();
+            }
+            Setting::Threads(n) => {
+                c.speech.threads = n;
+                // The model has to be reloaded with the new thread count (about a second).
+                if let Some(sp) = self.speech.take() {
+                    sp.stop();
+                }
+                self.last_status = None;
+                self.start_speech_or_download();
+            }
+            Setting::Hotkey(slot, key, second) => {
+                let h = &mut c.hotkeys;
+                match slot {
+                    HotkeySlot::Speak => h.speak = key.into(),
+                    HotkeySlot::Stop => h.stop = key.into(),
+                    HotkeySlot::Pause => h.pause = key.into(),
+                    HotkeySlot::Speed => {
+                        h.faster = key.into();
+                        h.slower = second.into();
+                    }
+                    HotkeySlot::ReadClipboard => h.read_clipboard = key.into(),
+                    HotkeySlot::ToggleVoice => h.toggle_voice = key.into(),
+                }
+                self.last_status = None; // the status line mentions the speak hotkey
+                self.reinstall_hotkeys();
+            }
+            Setting::ToggleAnnounceNothing => c.speech.announce_nothing_selected ^= true,
+            Setting::ToggleShortenUrls => c.text.shorten_urls ^= true,
+            Setting::ToggleStripMarkdown => c.text.strip_markdown ^= true,
+            Setting::MaxChars(n) => c.text.max_chars = n,
+            Setting::ToggleAccessibility => {
+                c.capture.use_accessibility ^= true;
+                self.restart_capture();
+            }
+            Setting::TogglePrimarySelection => {
+                c.capture.use_primary_selection ^= true;
+                self.restart_capture();
+            }
+            Setting::ToggleSimulatedCopy => {
+                c.capture.allow_simulated_copy ^= true;
+                self.restart_capture();
+            }
+            Setting::CopyTimeout(ms) => {
+                c.capture.copy_timeout_ms = ms;
+                self.restart_capture();
+            }
+            Setting::ToggleGnomeShortcuts => {
+                c.linux.manage_gnome_shortcuts ^= true;
+                #[cfg(target_os = "linux")]
+                if !self.cfg.linux.manage_gnome_shortcuts && platform::is_gnome() {
+                    let _ = platform::set_gnome_shortcuts(None);
+                }
+                self.reinstall_hotkeys();
+            }
+            Setting::ToggleLinuxAccessibility => {
+                c.linux.enable_accessibility ^= true;
+                #[cfg(target_os = "linux")]
+                if self.cfg.linux.enable_accessibility {
+                    std::thread::spawn(crate::selection::enable_accessibility);
+                }
+            }
+        }
+        self.save_config();
+        self.refresh_tray();
+    }
+
+    /// Apply the whole config (after "Reset all settings").
+    fn apply_all(&mut self) {
+        if let Some(sp) = &self.speech {
+            let s = &self.cfg.speech;
+            sp.set_voice(voices::resolve(&s.voice).sid);
+            sp.set_speed(s.speed);
+            sp.set_volume(s.volume);
+        }
+        self.apply_timing();
+        self.restart_capture();
+        self.last_status = None;
+        self.reinstall_hotkeys();
+        self.save_config();
+        self.refresh_tray();
     }
 
     fn captured(&mut self, source: Source, captured: Captured) {

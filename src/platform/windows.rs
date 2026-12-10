@@ -111,6 +111,62 @@ pub fn describe_session() -> String {
     "Windows".into()
 }
 
+fn read_dword(subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
+    use windows::Win32::System::Registry::RRF_RT_REG_DWORD;
+    let mut data = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let err = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey,
+            value,
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut data as *mut u32 as *mut _),
+            Some(&mut size),
+        )
+    };
+    (err == ERROR_SUCCESS).then_some(data)
+}
+
+/// Make the tray menu follow Windows' light/dark theme.
+///
+/// Win32 pop-up menus are drawn light unless the app opts in to dark mode via
+/// uxtheme's (undocumented but widely used) `SetPreferredAppMode` (ordinal 135)
+/// and `FlushMenuThemes` (ordinal 136). We follow the *taskbar* theme
+/// ("Choose your Windows mode"), since that's where the tray menu appears.
+/// Cheap to call repeatedly: it only acts when the theme changes.
+pub fn sync_menu_theme() {
+    use std::sync::atomic::{AtomicI32, Ordering};
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::core::PCSTR;
+    const FORCE_DARK: i32 = 2;
+    const FORCE_LIGHT: i32 = 3;
+    static CURRENT: AtomicI32 = AtomicI32::new(-1);
+
+    let light = read_dword(
+        w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+        w!("SystemUsesLightTheme"),
+    )
+    .unwrap_or(1);
+    let mode = if light == 0 { FORCE_DARK } else { FORCE_LIGHT };
+    if CURRENT.swap(mode, Ordering::SeqCst) == mode {
+        return;
+    }
+    unsafe {
+        let Ok(uxtheme) = LoadLibraryW(w!("uxtheme.dll")) else { return };
+        if let Some(set_preferred_app_mode) = GetProcAddress(uxtheme, PCSTR(135 as *const u8)) {
+            let f: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set_preferred_app_mode);
+            f(mode);
+        }
+        if let Some(flush_menu_themes) = GetProcAddress(uxtheme, PCSTR(136 as *const u8)) {
+            let f: unsafe extern "system" fn() = std::mem::transmute(flush_menu_themes);
+            f();
+        }
+    }
+    tracing::info!("tray menu theme: {}", if mode == FORCE_DARK { "dark" } else { "light" });
+}
+
 // ---------------------------------------------------------------- install
 
 /// Per-user install location: `%LOCALAPPDATA%\Programs\Hearsay`.
