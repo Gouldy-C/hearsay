@@ -5,12 +5,6 @@
 # Requires Rust, the Visual Studio C++ Build Tools, and Inno Setup 6
 # (https://jrsoftware.org/isdl.php). Run from anywhere:
 #   powershell -ExecutionPolicy Bypass -File scripts\dist-windows.ps1 [-SkipBuild]
-#
-# Code signing (optional): set HEARSAY_SIGN_COMMAND to a signing command line in
-# which $f stands for the file to sign, e.g. for Azure Artifact Signing:
-#   signtool.exe sign /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256
-#     /dlib C:\path\Azure.CodeSigning.Dlib.dll /dmdf C:\path\metadata.json $f
-# Then both .exe files, the installer and its uninstaller are signed. See docs\SIGNING.md.
 param([switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -20,15 +14,6 @@ $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' |
 $name = "hearsay-$version-windows-x64"
 $dist = Join-Path $root 'dist'
 $stage = Join-Path $dist $name
-$sign = $env:HEARSAY_SIGN_COMMAND
-
-function Invoke-Sign([string]$file) {
-    if (-not $sign) { return }
-    $cmd = $sign.Replace('$f', "`"$file`"")
-    Write-Host "Signing $file"
-    cmd /c $cmd
-    if ($LASTEXITCODE -ne 0) { throw "signing failed: $file" }
-}
 
 if (-not $SkipBuild) {
     Write-Host "Building Hearsay $version for Windows..."
@@ -37,7 +22,6 @@ if (-not $SkipBuild) {
     cargo test --release --locked
     if ($LASTEXITCODE -ne 0) { throw "tests failed" }
 }
-foreach ($exe in 'hearsay.exe', 'hearsayw.exe') { Invoke-Sign (Join-Path $root "target\release\$exe") }
 
 New-Item -ItemType Directory -Force $dist | Out-Null
 
@@ -60,10 +44,6 @@ $iscc = @(
 ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 if (-not $iscc) { throw "Inno Setup 6 not found: install it from https://jrsoftware.org/isdl.php or set ISCC" }
 $isccArgs = @("/Q", "/DAppVersion=$version", "/DOutputDir=$dist", "packaging\windows\hearsay.iss")
-if ($sign) {
-    # Inno Setup uses $f for the file too; it signs the installer and uninstaller.
-    $isccArgs = @("/DSign", "/Shearsaysign=$sign") + $isccArgs
-}
 & $iscc @isccArgs
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
 $setup = Join-Path $dist "$name-setup.exe"
@@ -73,4 +53,3 @@ foreach ($f in $setup, $zip) {
     "$hash  $(Split-Path -Leaf $f)" | Set-Content -Encoding ascii "$f.sha256"
     Write-Host "Built $f"
 }
-if (-not $sign) { Write-Host "(unsigned: set HEARSAY_SIGN_COMMAND to sign; see docs\SIGNING.md)" }

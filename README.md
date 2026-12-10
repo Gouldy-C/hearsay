@@ -55,7 +55,7 @@ To uninstall: **Settings → Apps → Installed apps → Hearsay → Uninstall**
 
 > **Portable option:** **[hearsay-windows-x64-portable.zip](https://github.com/Gouldy-C/hearsay/releases/latest/download/hearsay-windows-x64-portable.zip)** needs no installation. Unzip it and double-click `hearsayw.exe`; it runs from that folder until you quit it from the tray.
 >
-> **"Windows protected your PC"?** Releases aren't code-signed yet (see [docs/SIGNING.md](docs/SIGNING.md)). Click *More info → Run anyway*.
+> **"Windows protected your PC"?** Windows shows this for new apps it hasn't seen often yet. Click *More info → Run anyway*.
 
 ### Ubuntu / Debian (24.04 or newer)
 
@@ -203,7 +203,6 @@ powershell -ExecutionPolicy Bypass -File scripts\dist-windows.ps1
 - The installer is defined in `packaging\windows\hearsay.iss`.
 - The app icon is `packaging\windows\hearsay.ico`; regenerate it with `cargo run --example make_icon`.
 - The icon and version info are embedded into the `.exe` files by `build.rs`.
-- To code-sign the programs and installer, see [docs/SIGNING.md](docs/SIGNING.md).
 
 ### Linux (Ubuntu / Debian / WSL)
 
